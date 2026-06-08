@@ -41,9 +41,13 @@ class DispatchResult:
     Attributes:
         tool_name:  Name of the tool that was dispatched.
         ok:         ``True`` if the handler returned normally.
-        value:      Return value from the handler (if ok).
-        error:      Error message string (if not ok).
-        exception:  Original exception (if not ok and one was raised).
+        value:      Return value from the handler. ``None`` when ``ok`` is
+            ``False`` (the value field is never populated on failure).
+        error:      Error message string (if not ok), e.g.
+            ``"ValueError: bad input"``.
+        exception:  Original exception instance (if not ok and one was raised).
+        traceback:  Formatted traceback string (if a handler raised and the
+            exception was caught). Empty string otherwise.
     """
 
     tool_name: str
@@ -51,14 +55,21 @@ class DispatchResult:
     value: Any = None
     error: str = ""
     exception: BaseException | None = field(default=None, repr=False)
+    traceback: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serialisable representation."""
+        """Return a JSON-serialisable representation.
+
+        The ``exception`` field is omitted because exception instances are not
+        guaranteed to be JSON serialisable; use :attr:`error` and
+        :attr:`traceback` for diagnostics instead.
+        """
         return {
             "tool_name": self.tool_name,
             "ok": self.ok,
             "value": self.value,
             "error": self.error,
+            "traceback": self.traceback,
         }
 
     def __repr__(self) -> str:
@@ -139,11 +150,15 @@ class ToolDispatcher:
 
         if fn is not None:
             # Direct call: register(name, fn)
+            if not callable(fn):
+                raise DispatchError(f"Handler for {name!r} is not callable")
             self._handlers[name] = fn
             return fn
 
         # Decorator form: @register("name")
         def decorator(func: Handler) -> Handler:
+            if not callable(func):
+                raise DispatchError(f"Handler for {name!r} is not callable")
             if name in self._handlers:
                 raise DispatchError(f"Tool already registered: {name!r}")
             self._handlers[name] = func
@@ -152,7 +167,15 @@ class ToolDispatcher:
         return decorator
 
     def register_or_replace(self, name: str, fn: Handler) -> Handler:
-        """Register a handler, replacing any existing one with the same name."""
+        """Register a handler, replacing any existing one with the same name.
+
+        Raises:
+            DispatchError: If *name* is empty or *fn* is not callable.
+        """
+        if not name:
+            raise DispatchError("Tool name must not be empty")
+        if not callable(fn):
+            raise DispatchError(f"Handler for {name!r} is not callable")
         self._handlers[name] = fn
         return fn
 
@@ -234,7 +257,7 @@ class ToolDispatcher:
                     ok=False,
                     error=f"{type(exc).__name__}: {exc}",
                     exception=exc,
-                    value=tb,
+                    traceback=tb,
                 )
         else:
             value = fn(**args)
